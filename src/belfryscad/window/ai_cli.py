@@ -30,6 +30,7 @@ import subprocess
 import threading
 from typing import Iterator
 
+from belfryscad.window import ai_log
 from belfryscad.window.ai_providers import StreamEvent
 from belfryscad.window.ai_tools import TOOLS
 
@@ -92,16 +93,19 @@ class ClaudeCliSession:
     worker thread drives it, one turn at a time."""
 
     def __init__(self, system_prompt: str, mcp_url: str, model: str = "",
-                 cwd: str | None = None):
+                 cwd: str | None = None, mcp_token: str = ""):
         self._system_prompt = system_prompt
         self._mcp_url = mcp_url
+        self._mcp_token = mcp_token
         self._model = model
         self._cwd = cwd
         self._proc: subprocess.Popen | None = None
 
     def _command(self) -> list[str]:
-        mcp_cfg = json.dumps(
-            {"mcpServers": {"belfryscad": {"type": "http", "url": self._mcp_url}}})
+        server = {"type": "http", "url": self._mcp_url}
+        if self._mcp_token:
+            server["headers"] = {"Authorization": f"Bearer {self._mcp_token}"}
+        mcp_cfg = json.dumps({"mcpServers": {"belfryscad": server}})
         cmd = [
             find_claude_cli() or "claude", "-p",
             "--input-format", "stream-json",
@@ -120,6 +124,8 @@ class ClaudeCliSession:
     def _ensure_started(self):
         if self._proc is not None and self._proc.poll() is None:
             return
+        if ai_log.enabled():
+            ai_log.log(">>", "claude-cli", json.dumps(self._command()))
         self._proc = subprocess.Popen(
             self._command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, bufsize=1, cwd=self._cwd,
@@ -143,6 +149,7 @@ class ClaudeCliSession:
                   cancel: threading.Event | None = None,
                   images: "list[tuple[str, str]] | None" = None) -> Iterator[StreamEvent]:
         """Send one user message and yield events until the turn ends."""
+        logged = ai_log.enabled()
         try:
             self._ensure_started()
             proc = self._proc
@@ -155,6 +162,8 @@ class ClaudeCliSession:
                 content.append({"type": "image", "source": {
                     "type": "base64", "media_type": mime, "data": b64}})
             msg = {"type": "user", "message": {"role": "user", "content": content}}
+            if logged:
+                ai_log.log(">>", "claude-cli", json.dumps(msg), indent=True)
             proc.stdin.write(json.dumps(msg) + "\n")
             proc.stdin.flush()
         except (OSError, BrokenPipeError) as e:
@@ -162,7 +171,7 @@ class ClaudeCliSession:
             yield StreamEvent(kind="error", error=f"claude CLI failed to start: {e}")
             return
 
-        for line in proc.stdout:
+        for line in ai_log.tee("claude-cli", proc.stdout) if logged else proc.stdout:
             if cancel is not None and cancel.is_set():
                 # The CLI has no mid-turn cancel over stdin; drop the whole
                 # process so a cancelled turn can't keep streaming into the
@@ -206,6 +215,8 @@ class ClaudeCliSession:
         err = ""
         if proc.stderr is not None:
             err = proc.stderr.read()[:500]
+        if logged:
+            ai_log.log("!!", "claude-cli", f"exited ({proc.poll()}): {err}")
         self.stop()
         yield StreamEvent(kind="error",
                           error=f"claude CLI exited unexpectedly. {err}".strip())
