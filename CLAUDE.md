@@ -13,7 +13,7 @@ BelfrySCAD is a hybrid procedural CAD application combining OpenSCAD-style scrip
 - **UI Framework**: PySide6 (Qt)
 - **Code Editor**: `QPlainTextEdit` + `QSyntaxHighlighter` (PySide6 built-ins; text layer only — not semantically aware)
 - **Parser**: openscad_cpp_parser (C++, Bison `lalr1.cc`; generates an AST with file/line/col/span metadata; parses full OpenSCAD syntax but has no knowledge of built-in functions/modules — the evaluator implements all built-ins). Not a dependency of this project directly: it is vendored at `external/openscad_cpp_parser` inside openscad_cpp_evaluator and built with it.
-- **Evaluator**: openscad_cpp_evaluator ≥1.31.0 (C++ with nanobind bindings; walks the parser's AST and produces Manifold geometry — the two-pass resolve/generate pipeline, built-ins, `ManifoldCache`, profiling; GUI-agnostic, callback-injection API). The only OpenSCAD-side dependency in `pyproject.toml`, fetched from PyPI as a wheel; see its own `CLAUDE.md` for the full architecture reference.
+- **Evaluator**: openscad_cpp_evaluator (minimum version in `pyproject.toml`; C++ with nanobind bindings; walks the parser's AST and produces Manifold geometry — the two-pass resolve/generate pipeline, built-ins, `ManifoldCache`, profiling; GUI-agnostic, callback-injection API). The only OpenSCAD-side dependency in `pyproject.toml`, fetched from PyPI as a wheel; see its own `CLAUDE.md` for the full architecture reference.
 - **CSG Kernel**: Manifold (union, difference, intersection, boolean ops)
 - **Renderer**: ModernGL (GPU mesh rendering, camera controls)
 - **Language**: Python
@@ -35,7 +35,7 @@ The parser produces **no partial AST** — it either succeeds fully or fails ent
 - Display last valid geometry while code is invalid
 - Never block the UI or break the viewport
 
-### Bidirectional Loop (future-critical, v1 groundwork required)
+### Bidirectional Loop
 
 Dragging geometry in the viewport:
 ```
@@ -146,7 +146,7 @@ Requires every AST node to carry both its **source span** (file/line/col) and it
   openscad_cpp_evaluator ≥1.73.0 (and `lib.mod.shape();` in openscad_cpp_parser); no GUI change
   beyond the `import()` signature. Not part of upstream OpenSCAD: guard it with
   `supported_feature("import-library")`. #1190.
-- **Export**: 3MF (default), STL, OBJ, AMF, OFF, PLY, VRML, X3D, POV-Ray, SVG, PDF and DXF — all written by openscad_cpp_evaluator's `export.cpp`, which owns the colour pipeline and mesh repair; `exporters.py` is just the interface. Colour is carried by 3MF, AMF, OBJ (companion `.mtl`), PLY, VRML and X3D; STL and OFF are geometry only. **SVG, PDF and DXF are the odd ones out: the only 2D formats, the only ones that read `ColoredBody::section` instead of the Manifold, and the only ones that can refuse** — they write an all-2D model at 1:1 in millimetres (so a print measures what the script says) and raise `Current top level object is not a 2D object` for anything else, as OpenSCAD does. None of the mesh pipeline touches them, so they never warn about geometry. They differ in what a "page" is: **SVG cuts the page to fit the model; PDF centres the model on a fixed sheet** and draws a millimetre ruler labelled in MODEL coordinates around it, which is what lets a printed page reveal a printer's scaling error. **DXF** is OpenSCAD's own `export_dxf.cc` layout (every contour a closed `LWPOLYLINE` on layer 0) byte-for-byte, except that coordinates are written at full round-trip precision rather than OpenSCAD's 6 significant digits, since a DXF feeds a cutter; it has no options, so the options dialog shows nothing. PDF's page setup (size, orientation, ruler, grid) is asked by an **export options dialog that opens after the save dialog**, once the name and format are known — see `window/export_options.py`. CLI equivalents are `--pdf-paper-size`/`--pdf-orientation`/`--pdf-no-scale`/`--pdf-grid`. Keys are named as OpenSCAD names its own `-O export-pdf/...` settings, and an unknown one raises rather than being ignored. #367 (SVG) and #368 (PDF). AMF puts colour on the `<volume>`, so a welded multi-coloured solid is written as one object of several volumes. **POV-Ray** is a scene, not a mesh for a machine: one solid `mesh2` per object, framed by the **viewport's camera at export time** (`exporters.pov_camera(self._viewport_params())`; the CLI passes `--camera`, and none frames the bounding box), so it asks no print-type question. Its camera was checked by rendering in POV-Ray 3.7 against our own PNG of the same view: they agree to a pixel. **`exporters.export_model` forwards every option to the evaluator rather than restating them** — the restated copy lacked `svg_*`, so every GUI SVG export failed with a TypeError from #371 until the POV work found it; `test_every_formats_dialog_answers_survive_a_real_export` now pushes each format's dialog answers through a real export. **Never restate the format list** — the dialog (`_EXPORT_FORMATS`), the CLI (`headless._export_extensions`) and the evaluator's Python facade all read it from `exportExtensions()`. Three hand-written copies previously agreed with each other and not with the C++ writer table, so `.off` was writable by neither GUI nor CLI while every test passed (the tests compared the copies to each other). Fixed in #295 / evaluator 0.46.0. STEP under investigation (Manifold produces triangle meshes; STEP is B-rep, so any export would be a faceted solid of limited downstream value)
+- **Export**: 3MF (default), STL, OBJ, AMF, OFF, PLY, VRML, X3D, POV-Ray, SVG, PDF, DXF and CSG — all written by openscad_cpp_evaluator's `export.cpp`, which owns the colour pipeline and mesh repair; `exporters.py` is just the interface. Colour is carried by 3MF, AMF, OBJ (companion `.mtl`), PLY, VRML and X3D; STL and OFF are geometry only. **SVG, PDF and DXF are the odd ones out: the only 2D formats, the only ones that read `ColoredBody::section` instead of the Manifold, and the only ones that can refuse** — they write an all-2D model at 1:1 in millimetres (so a print measures what the script says) and raise `Current top level object is not a 2D object` for anything else, as OpenSCAD does. None of the mesh pipeline touches them, so they never warn about geometry. They differ in what a "page" is: **SVG cuts the page to fit the model; PDF centres the model on a fixed sheet** and draws a millimetre ruler labelled in MODEL coordinates around it, which is what lets a printed page reveal a printer's scaling error. **DXF** is OpenSCAD's own `export_dxf.cc` layout (every contour a closed `LWPOLYLINE` on layer 0) byte-for-byte, except that coordinates are written at full round-trip precision rather than OpenSCAD's 6 significant digits, since a DXF feeds a cutter; it has no options, so the options dialog shows nothing. PDF's page setup (size, orientation, ruler, grid) is asked by an **export options dialog that opens after the save dialog**, once the name and format are known — see `window/export_options.py`. CLI equivalents are `--pdf-paper-size`/`--pdf-orientation`/`--pdf-no-scale`/`--pdf-grid`. Keys are named as OpenSCAD names its own `-O export-pdf/...` settings, and an unknown one raises rather than being ignored. #367 (SVG) and #368 (PDF). AMF puts colour on the `<volume>`, so a welded multi-coloured solid is written as one object of several volumes. **POV-Ray** is a scene, not a mesh for a machine: one solid `mesh2` per object, framed by the **viewport's camera at export time** (`exporters.pov_camera(self._viewport_params())`; the CLI passes `--camera`, and none frames the bounding box), so it asks no print-type question. Its camera was checked by rendering in POV-Ray 3.7 against our own PNG of the same view: they agree to a pixel. **`exporters.export_model` forwards every option to the evaluator rather than restating them** — the restated copy lacked `svg_*`, so every GUI SVG export failed with a TypeError from #371 until the POV work found it; `test_every_formats_dialog_answers_survive_a_real_export` now pushes each format's dialog answers through a real export. **Never restate the format list** — the dialog (`_EXPORT_FORMATS`), the CLI (`headless._export_extensions`) and the evaluator's Python facade all read it from `exportExtensions()`. Three hand-written copies previously agreed with each other and not with the C++ writer table, so `.off` was writable by neither GUI nor CLI while every test passed (the tests compared the copies to each other). Fixed in #295 / evaluator 0.46.0. **CSG** is the CSG tree as plain OpenSCAD calls, exact shapes included (evaluator ≥1.74.0, its `export_csg.cpp`). **STEP is the one format the evaluator does not write**: `step_export.py` has an installed FreeCAD build it from that `.csg`, windowless, then checks the volume; OpenCASCADE is not bundled, by decision (#1173). See `docs/rendering.md`
 - **Language extension — `export_as()`**: `export_as("jar") jar();` makes the children a
   part named `jar` in 3MF, OBJ and AMF, whatever its colour and however it touches the rest, so
   colour no longer has to double as the way parts are told apart (#918, #863). A named part is
@@ -227,10 +227,7 @@ however far `pyproject.toml`/`uv.lock` have moved on. Use **`briefcase update -r
 
 Nothing warns about this, and every surface lies convincingly: the build prints
 `Built ... BelfrySCAD.app`, and the app reports its own bumped version, because
-that comes from the app package. Caught in practice with BelfrySCAD at 0.76.1
-bundling `openscad_cpp_evaluator` **0.37.0** — three releases behind, so the
-bundle had none of `render()` expressions, the touching-shells weld fix,
-`polyhedron(vnf)` or `object()`'s delete entry.
+that comes from the app package.
 
 Check what actually landed rather than trusting the build log:
 
@@ -248,7 +245,7 @@ dev environment, is the code you shipped.
 
 `briefcase update` and `briefcase build` never rewrite `build/belfryscad/macos/app/BelfrySCAD.app/Contents/Info.plist` — only `briefcase create` generates it, from the `pyproject.toml` values as they stood at scaffold time. So after any version bump the bundle keeps reporting the *old* `CFBundleShortVersionString`, and the same applies to anything else the plist bakes in (`LSMinimumSystemVersion` from `[tool.briefcase.app.belfryscad.macOS] min_os_version`, the bundle identifier, the document-type declarations).
 
-Nothing warns about this. Both values had drifted a long way before anyone looked: the plist still said `0.1.0` and `12.0` while `pyproject.toml` said `0.68.1` and `13.3` — the app itself reported 0.68.1 correctly the whole time, since that comes from the installed package, not the plist. The stale `LSMinimumSystemVersion` was the real problem: it advertised macOS 12 support for a bundle whose `openscad_cpp_evaluator` wheel needs 13.3.
+Nothing warns about this: the app reports its version from the installed package, not the plist. A stale `LSMinimumSystemVersion` matters most, because it can advertise a macOS version that the `openscad_cpp_evaluator` wheel does not support (it needs 13.3).
 
 To refresh it, regenerate the scaffold rather than hand-editing the plist (a hand edit is silently discarded the next time anyone runs `create`):
 
@@ -289,7 +286,7 @@ See `docs/docsgen.md`.
 vendored **very nearly unchanged** under `src/belfryscad/docsgen/` — only its
 two OpenSCAD-launching modules (`imagemanager.py`, `logmanager.py`) are
 reimplemented, keeping the upstream names so nothing else needed editing, and
-the parser carries two deliberate departures. `parse_lines` blanks `/* ... */`
+the parser carries six deliberate departures. `parse_lines` blanks `/* ... */`
 block comments first (`block_comments.py`), because a `//` inside one is not
 a documentation comment and upstream documents it anyway (#415). And an error
 raised while reading a block's body now reports **the line at fault**:
@@ -342,12 +339,9 @@ worker thread over a directory of suites, and its overlay reads the same `Covera
 `docs/editor.md`. `merge_spans` abspaths every origin, so one library reached as `lib.scad` from
 beside it and `../lib.scad` from a subdirectory is one file, not two half-covered ones.
 
-**There is no `--coverage FILE.scad`.** It existed, and was removed as redundant: coverage of one
-run answers a question worth little — coverage is about what a *suite* misses — and a script that
-wants measuring anyway can be wrapped in a one-line `.scadtest`.
-`--coverage` without `--test` now exits 2 with that advice rather than falling through to the GUI
-(`_parse_args` tolerates unknown arguments, so it otherwise opened a window and looked like the
-flag had silently broken).
+**There is deliberately no `--coverage FILE.scad`:** coverage is about what a *suite* misses, and a
+single script can be wrapped in a one-line `.scadtest`. `--coverage` without `--test` exits 2 with
+that advice; `_parse_args` tolerates unknown arguments, so without the check it would open the GUI.
 
 ## Further Documentation
 
